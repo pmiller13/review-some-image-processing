@@ -10,12 +10,10 @@ class GaussianBlurProcessor:
         # Create a writable copy of the read-only network buffer so OpenCV can draw on it
         display_frame = frame.copy()
 
-        # Convert to grayscale and blur to remove high-frequency noise
-        gray = cv2.cvtColor(display_frame, cv2.COLOR_BGR2GRAY)
-        gray = cv2.GaussianBlur(gray, (21, 21), 0)
+        display_frame = cv2.GaussianBlur(display_frame, (21, 21), 0)
 
 
-        return gray
+        return display_frame
 
 if __name__ == "__main__":
     from video_stream_engine import VideoStreamEngine
