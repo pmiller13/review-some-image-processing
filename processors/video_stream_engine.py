@@ -5,9 +5,10 @@ import numpy as np
 import threading
 import queue
 import time
+import os
 
 class VideoStreamEngine:
-    """Handles all network I/O, queueing, and rendering."""
+    """Handles all network I/O, queueing, rendering, and recording."""
     def __init__(self, processor=None, host='127.0.0.1', port=9999, debug=True):
         self.host = host
         self.port = port
@@ -17,6 +18,14 @@ class VideoStreamEngine:
         self.client_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.frame_queue = queue.Queue(maxsize=1)
         self.running = False
+
+        # --- RECORDING STATE ---
+        self.recording = False
+        self.video_writer = None
+        self.target_fps = 30.0
+        self.recording_start_time = 0.0
+        self.frames_written = 0
+        # -----------------------
 
         if self.debug:
             self.bytes_received = 0
@@ -67,11 +76,32 @@ class VideoStreamEngine:
         finally:
             self.running = False
 
+    def toggle_recording(self, frame_shape):
+        """Starts or stops the synchronized video writer."""
+        if self.recording:
+            self.recording = False
+            if self.video_writer:
+                self.video_writer.release()
+                self.video_writer = None
+            print(f"[INFO] Recording stopped. Total frames written: {self.frames_written}")
+        else:
+            filename = f"scene_{int(time.time())}.mp4"
+            fourcc = cv2.VideoWriter_fourcc(*'mp4v')
+            dimensions = (frame_shape[1], frame_shape[0])
+
+            self.video_writer = cv2.VideoWriter(filename, fourcc, self.target_fps, dimensions)
+            self.recording_start_time = time.time()
+            self.frames_written = 0
+            self.recording = True
+            print(f"[INFO] Recording started: {filename} at {self.target_fps} target FPS")
+
     def start(self):
         self.running = True
         threading.Thread(target=self.network_thread, daemon=True).start()
 
         print("Starting video stream engine...")
+        print("Controls: Press 'q' to quit | Press 'r' to toggle recording")
+
         try:
             while self.running:
                 try:
@@ -79,10 +109,29 @@ class VideoStreamEngine:
                 except queue.Empty:
                     continue
 
+                # --- SYNCHRONIZED REAL-TIME RECORDING ---
+                if self.recording and self.video_writer:
+                    elapsed_time = time.time() - self.recording_start_time
+                    target_frame_count = int(elapsed_time * self.target_fps)
+
+                    # Calculate how many frames we *should* have written by now
+                    frames_to_write = target_frame_count - self.frames_written
+
+                    # If the stream is lagging, we duplicate the current frame to catch up.
+                    # If the stream is too fast, this skips writing (drops the frame).
+                    for _ in range(frames_to_write):
+                        self.video_writer.write(frame)
+                        self.frames_written += 1
+                # ----------------------------------------
+
                 if self.processor:
                     display_frame = self.processor.process(frame)
                 else:
                     display_frame = frame
+
+                # Add a red recording indicator to the display (doesn't affect saved raw frame)
+                if self.recording:
+                    cv2.circle(display_frame, (30, 30), 10, (0, 0, 255), -1)
 
                 cv2.imshow('Computer Vision Stream', display_frame)
 
@@ -97,13 +146,19 @@ class VideoStreamEngine:
                         self.bytes_received = 0
                         self.last_log_time = current_time
 
-                if cv2.waitKey(1) & 0xFF == ord('q'):
+                # Handle Keyboard Input
+                key = cv2.waitKey(1) & 0xFF
+                if key == ord('q'):
                     self.running = False
                     break
+                elif key == ord('r'):
+                    self.toggle_recording(frame.shape)
 
         except KeyboardInterrupt:
             self.running = False
         finally:
+            if self.video_writer:
+                self.video_writer.release()
             self.client_socket.close()
             cv2.destroyAllWindows()
             print("Engine shutdown complete.")
