@@ -8,7 +8,7 @@ import time
 import os
 
 class VideoStreamEngine:
-    """Handles all network I/O, queueing, rendering, and recording."""
+    """Handles all network I/O, queueing, rendering, and dual-recording."""
     def __init__(self, processor=None, host='127.0.0.1', port=9999, debug=True):
         self.host = host
         self.port = port
@@ -19,13 +19,14 @@ class VideoStreamEngine:
         self.frame_queue = queue.Queue(maxsize=1)
         self.running = False
 
-        # --- RECORDING STATE ---
+        # --- DUAL RECORDING STATE ---
         self.recording = False
-        self.video_writer = None
+        self.video_writer_raw = None
+        self.video_writer_processed = None
         self.target_fps = 30.0
         self.recording_start_time = 0.0
         self.frames_written = 0
-        # -----------------------
+        # ----------------------------
 
         if self.debug:
             self.bytes_received = 0
@@ -77,30 +78,46 @@ class VideoStreamEngine:
             self.running = False
 
     def toggle_recording(self, frame_shape):
-        """Starts or stops the synchronized video writer."""
+        """Starts or stops the synchronized video writers."""
         if self.recording:
+            # Stop recording and clean up writers
             self.recording = False
-            if self.video_writer:
-                self.video_writer.release()
-                self.video_writer = None
+            if self.video_writer_raw:
+                self.video_writer_raw.release()
+                self.video_writer_raw = None
+            if self.video_writer_processed:
+                self.video_writer_processed.release()
+                self.video_writer_processed = None
             print(f"[INFO] Recording stopped. Total frames written: {self.frames_written}")
         else:
-            filename = f"scene_{int(time.time())}.mp4"
+            # Initialize new recording session
+            timestamp = int(time.time())
             fourcc = cv2.VideoWriter_fourcc(*'mp4v')
             dimensions = (frame_shape[1], frame_shape[0])
 
-            self.video_writer = cv2.VideoWriter(filename, fourcc, self.target_fps, dimensions)
+            # Setup the RAW video writer
+            filename_raw = f"scene_{timestamp}.mp4"
+            self.video_writer_raw = cv2.VideoWriter(filename_raw, fourcc, self.target_fps, dimensions)
+            print(f"[INFO] Recording raw source started: {filename_raw} at {self.target_fps} target FPS")
+
+            # Setup the PROCESSED video writer (if a processor is active)
+            if self.processor:
+                processor_name = self.processor.__class__.__name__
+                filename_processed = f"scene_{processor_name}_{timestamp}.mp4"
+                self.video_writer_processed = cv2.VideoWriter(filename_processed, fourcc, self.target_fps, dimensions)
+                print(f"[INFO] Recording processed stream started: {filename_processed} at {self.target_fps} target FPS")
+
+            # Reset synchronization timers
             self.recording_start_time = time.time()
             self.frames_written = 0
             self.recording = True
-            print(f"[INFO] Recording started: {filename} at {self.target_fps} target FPS")
 
     def start(self):
         self.running = True
         threading.Thread(target=self.network_thread, daemon=True).start()
 
         print("Starting video stream engine...")
-        print("Controls: Press 'q' to quit | Press 'r' to toggle recording")
+        print("Controls: Press 'q' to quit | Press 'r' to toggle dual-recording")
 
         try:
             while self.running:
@@ -109,32 +126,39 @@ class VideoStreamEngine:
                 except queue.Empty:
                     continue
 
-                # --- SYNCHRONIZED REAL-TIME RECORDING ---
-                if self.recording and self.video_writer:
-                    elapsed_time = time.time() - self.recording_start_time
-                    target_frame_count = int(elapsed_time * self.target_fps)
-
-                    # Calculate how many frames we *should* have written by now
-                    frames_to_write = target_frame_count - self.frames_written
-
-                    # If the stream is lagging, we duplicate the current frame to catch up.
-                    # If the stream is too fast, this skips writing (drops the frame).
-                    for _ in range(frames_to_write):
-                        self.video_writer.write(frame)
-                        self.frames_written += 1
-                # ----------------------------------------
-
+                # 1. PROCESS THE FRAME FIRST
+                # We do this before writing so we have both versions available to save
                 if self.processor:
                     display_frame = self.processor.process(frame)
                 else:
                     display_frame = frame
 
-                # Add a red recording indicator to the display (doesn't affect saved raw frame)
+                # 2. SYNCHRONIZED REAL-TIME RECORDING (Dual Stream)
                 if self.recording:
+                    elapsed_time = time.time() - self.recording_start_time
+                    target_frame_count = int(elapsed_time * self.target_fps)
+
+                    frames_to_write = target_frame_count - self.frames_written
+
+                    for _ in range(frames_to_write):
+                        # Write to raw file
+                        if self.video_writer_raw:
+                            self.video_writer_raw.write(frame)
+
+                        # Write to processed file
+                        if self.video_writer_processed:
+                            self.video_writer_processed.write(display_frame)
+
+                        self.frames_written += 1
+
+                # 3. ADD UI ELEMENTS (After saving, so they don't permanently bake into the video)
+                if self.recording:
+                    # Add a red recording indicator to the display
                     cv2.circle(display_frame, (30, 30), 10, (0, 0, 255), -1)
 
                 cv2.imshow('Computer Vision Stream', display_frame)
 
+                # 4. METRICS LOGGING
                 if self.debug:
                     self.frames_displayed += 1
                     current_time = time.time()
@@ -157,8 +181,12 @@ class VideoStreamEngine:
         except KeyboardInterrupt:
             self.running = False
         finally:
-            if self.video_writer:
-                self.video_writer.release()
+            # Safely release resources
+            if self.video_writer_raw:
+                self.video_writer_raw.release()
+            if self.video_writer_processed:
+                self.video_writer_processed.release()
+
             self.client_socket.close()
             cv2.destroyAllWindows()
             print("Engine shutdown complete.")
