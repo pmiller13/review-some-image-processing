@@ -4,17 +4,24 @@ import struct
 import numpy as np
 import threading
 import queue
+import time
 
 class VideoStreamEngine:
     """Handles all network I/O, queueing, and rendering."""
-    def __init__(self, processor=None, host='127.0.0.1', port=9999):
+    def __init__(self, processor=None, host='127.0.0.1', port=9999, debug=True):
         self.host = host
         self.port = port
-        self.processor = processor  # <--- The engine accepts any processor!
+        self.processor = processor
+        self.debug = debug
 
         self.client_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.frame_queue = queue.Queue(maxsize=1)
         self.running = False
+
+        if self.debug:
+            self.bytes_received = 0
+            self.frames_displayed = 0
+            self.last_log_time = time.time()
 
     def recvall(self, count):
         buf = bytearray()
@@ -37,6 +44,9 @@ class VideoStreamEngine:
                 msg_size = struct.unpack(">L", header)[0]
                 frame_data = self.recvall(msg_size)
                 if not frame_data: break
+
+                if self.debug:
+                    self.bytes_received += (4 + msg_size)
 
                 frame = np.frombuffer(frame_data, dtype=np.uint8).reshape((480, 640, 3))
 
@@ -63,15 +73,23 @@ class VideoStreamEngine:
                 except queue.Empty:
                     continue
 
-                # --- THE MAGIC HANDOFF ---
-                # If you provided a processor, pass the frame through it
                 if self.processor:
                     display_frame = self.processor.process(frame)
                 else:
-                    display_frame = frame  # Just show the raw feed
-                # -------------------------
+                    display_frame = frame
 
                 cv2.imshow('Computer Vision Stream', display_frame)
+
+                if self.debug:
+                    self.frames_displayed += 1
+                    current_time = time.time()
+                    if current_time - self.last_log_time >= 1.0:
+                        recv_mb = self.bytes_received / (1024 * 1024)
+                        print(f"[DEBUG] Display FPS: {self.frames_displayed} | Received: {recv_mb:.2f} MB/s")
+
+                        self.frames_displayed = 0
+                        self.bytes_received = 0
+                        self.last_log_time = current_time
 
                 if cv2.waitKey(1) & 0xFF == ord('q'):
                     self.running = False

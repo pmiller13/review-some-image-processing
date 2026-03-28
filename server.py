@@ -5,9 +5,10 @@ import threading
 import time
 
 class VideoServer:
-    def __init__(self, host='0.0.0.0', port=9999):
+    def __init__(self, host='0.0.0.0', port=9999, debug=True):
         self.host = host
         self.port = port
+        self.debug = debug
         self.server_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.server_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.server_socket.bind((self.host, self.port))
@@ -82,41 +83,58 @@ class VideoServer:
                 pass
 
     def stream_video(self):
-            """Capture frames from webcam and send to clients."""
-            print("Starting video stream...")
+        """Capture frames from webcam and send to clients."""
+        print("Starting video stream...")
 
-            while self.streaming:
-                if not self.camera or not self.camera.isOpened():
-                    time.sleep(0.1)
-                    continue
+        if self.debug:
+            last_log_time = time.time()
+            capture_bytes_sec = 0
+            sent_bytes_sec = 0
 
-                ret, frame = self.camera.read()
-                if not ret:
-                    continue
+        while self.streaming:
+            if not self.camera or not self.camera.isOpened():
+                time.sleep(0.1)
+                continue
 
-                # Resize frame for efficiency
-                frame = cv2.resize(frame, (640, 480))
+            ret, frame = self.camera.read()
+            if not ret:
+                continue
 
-                # --- NEW FRAMING CODE ---
-                data = frame.tobytes()
-                # Pack the length of the data into a 4-byte integer (Big-endian)
-                message_size = struct.pack(">L", len(data))
-                # ------------------------
+            # Resize frame for efficiency
+            frame = cv2.resize(frame, (640, 480))
 
-                clients_copy = self.clients.copy()
-                for client in clients_copy:
+            data = frame.tobytes()
+            message_size = struct.pack(">L", len(data))
+
+            if self.debug:
+                capture_bytes_sec += len(data)
+
+            clients_copy = self.clients.copy()
+            for client in clients_copy:
+                try:
+                    client.sendall(message_size + data)
+                    if self.debug:
+                        sent_bytes_sec += len(message_size) + len(data)
+                except:
                     try:
-                        # Send the 4-byte size header FIRST, then the actual frame data
-                        client.sendall(message_size + data)
+                        if client in self.clients:
+                            self.clients.remove(client)
+                        client.close()
                     except:
-                        try:
-                            if client in self.clients:
-                                self.clients.remove(client)
-                            client.close()
-                        except:
-                            pass
+                        pass
 
-                time.sleep(0.03)
+            if self.debug:
+                current_time = time.time()
+                if current_time - last_log_time >= 1.0:
+                    cap_mb = capture_bytes_sec / (1024 * 1024)
+                    sent_mb = sent_bytes_sec / (1024 * 1024)
+                    print(f"[DEBUG] Capture: {cap_mb:.2f} MB/s | Total Sent: {sent_mb:.2f} MB/s | Clients: {len(clients_copy)}")
+
+                    capture_bytes_sec = 0
+                    sent_bytes_sec = 0
+                    last_log_time = current_time
+
+            time.sleep(0.03)
 
     def stop_server(self):
         """Stop the server and clean up resources."""
