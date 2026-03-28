@@ -48,7 +48,13 @@ class VideoStreamEngine:
                 if self.debug:
                     self.bytes_received += (4 + msg_size)
 
-                frame = np.frombuffer(frame_data, dtype=np.uint8).reshape((480, 640, 3))
+                # Convert bytes to numpy array, then decode JPEG back to BGR image
+                np_arr = np.frombuffer(frame_data, dtype=np.uint8)
+                frame = cv2.imdecode(np_arr, cv2.IMREAD_COLOR)
+
+                # Protect against corrupted frames over the network
+                if frame is None:
+                    continue
 
                 if self.frame_queue.full():
                     try: self.frame_queue.get_nowait()

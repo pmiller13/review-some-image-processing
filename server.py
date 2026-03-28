@@ -91,6 +91,9 @@ class VideoServer:
             capture_bytes_sec = 0
             sent_bytes_sec = 0
 
+        # Encode parameter for JPEG quality (0-100). 80 is a good balance.
+        encode_param = [int(cv2.IMWRITE_JPEG_QUALITY), 80]
+
         while self.streaming:
             if not self.camera or not self.camera.isOpened():
                 time.sleep(0.1)
@@ -103,7 +106,13 @@ class VideoServer:
             # Resize frame for efficiency
             frame = cv2.resize(frame, (640, 480))
 
-            data = frame.tobytes()
+            # Compress the frame into JPEG format
+            result, encoded_frame = cv2.imencode('.jpg', frame, encode_param)
+            if not result:
+                continue
+
+            # Convert the encoded image to bytes
+            data = encoded_frame.tobytes()
             message_size = struct.pack(">L", len(data))
 
             if self.debug:
